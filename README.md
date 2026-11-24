@@ -143,3 +143,29 @@ conversation history. Pass that history to the next `run` for follow-up
 questions. `Limits` controls model rounds, tool calls, cumulative output
 tokens, context size, tool output size, and elapsed time. The cumulative
 input-token threshold uses the provider's reported usage after each call.
+
+## Monthly, annual, and geographic queries
+
+`period_occurrences(catalog, boundary, start, end, product, grain=...)`
+groups detections into UTC months or years. Each row records its inclusive
+dates, count, covered-day count, and annual STAC and Parquet provenance.
+A partial bucket counts covered days only. A bucket with no covered days
+has a null count. The date limit defaults to 4,392 days and can be lowered
+with `max_days`.
+
+Pass monthly rows to `summarize_monthly_detections` for the overall mean,
+calendar-month averages with sample counts, and peak month-years. Pass
+annual rows to `annual_detection_trend` for a descriptive slope in
+detections per year. Both use only fully covered calendar periods,
+including those with zero detections, and identify omitted periods.
+
+`rank_geographies(catalog, boundaries, start, end, product)` ranks up to
+64 supplied areas by detections over the same fully covered window.
+Supply comparable boundaries at one geographic level. Matches in
+multiple polygons go to the lowest matching boundary ID. Equal counts
+share a rank and leave a gap. Incomplete coverage returns coverage
+metadata without a ranking.
+
+These interfaces accept resolved EPSG:4326 polygon boundaries. The
+registered LLM tool and CLI examples currently expose daily Admin-1
+queries.
