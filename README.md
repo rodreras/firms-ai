@@ -166,6 +166,45 @@ multiple polygons go to the lowest matching boundary ID. Equal counts
 share a rank and leave a gap. Incomplete coverage returns coverage
 metadata without a ranking.
 
-These interfaces accept resolved EPSG:4326 polygon boundaries. The
-registered LLM tool and CLI examples currently expose daily Admin-1
-queries.
+These interfaces accept resolved EPSG:4326 polygon boundaries.
+
+## Interactive multi-year analysis
+
+Run `uv run main.py --interactive` to query local GeoParquet boundaries.
+The agent uses the five supplied geographic layers described in
+`src/firms_ai/llm/geospatial_context.md`. The Legal Amazon is a separate
+geography. To enable it, supply an official WGS 84 polygon layer as
+`data/AmazoniaLegal.parquet` with a primary `geometry` column.
+
+The `occurrence_series` tool supports monthly and annual series for one
+resolved geography over up to 4,392 inclusive UTC days. Omit the satellite
+and mode filters to sum all supported published products, or supply
+`satellites` and `modes` to select specific products. Totals count published
+records. SP and NRT can contribute separate records for the same observation.
+Each bucket reports its product counts and covered days. Monthly summaries
+use complete calendar months, and the annual trend slope is withheld when
+the contributing product set changes.
+
+The `rank_subdivisions` tool returns leading Admin-1 subdivisions of a
+country for each fully covered requested month or year. The daily tool
+retains its separate date limit.
+
+To aggregate named states in one scan per annual asset, supply their names
+or IDs as a `geography` list, with `country` when available. Each detection
+is counted once per product across the union. Use `VIIRS` to select all
+supported VIIRS platforms. For rankings, `allow_partial: true` returns
+observed leaders for incomplete periods with explicit coverage flags.
+
+Run `uv run main.py --check-data` to check public FIRMS GeoParquet metadata
+without scanning detections or loading the model or its API key. If DuckDB reports missing extensions,
+install them with the same project interpreter and run the check again.
+
+```sh
+uv run python - <<'PYTHON'
+import duckdb
+
+with duckdb.connect() as connection:
+    for extension in ("spatial", "httpfs"):
+        connection.install_extension(extension, repository_url="https://extensions.duckdb.org")
+PYTHON
+```
