@@ -9,7 +9,7 @@ from shapely.geometry import box
 from firms_ai.catalog import CatalogError, FirmsCatalog
 from firms_ai.config import FirmsConfig
 from firms_ai.geography import Admin1Boundaries, Admin1Boundary
-from firms_ai.queries import DailyOccurrence, QueryError
+from firms_ai.queries import DailyOccurrence, MissingQueryExtension, QueryError
 from firms_ai.tools import FirmsTools
 
 
@@ -92,3 +92,10 @@ class TestFirmsTools(unittest.TestCase):
         with patch("firms_ai.tools.FirmsCatalog") as factory:
             FirmsTools(self.boundaries, config=FirmsConfig(catalog_ttl_seconds=0))
         factory.assert_called_once_with(ttl_seconds=0)
+
+    def test_reports_missing_extension_without_disclosing_native_error_or_paths(self):
+        self.query.side_effect = MissingQueryExtension("spatial")
+        result = self.tools.execute("daily_occurrences", ARGUMENTS)
+        self.assertEqual(result["status"], "execution_failure")
+        self.assertEqual(result["error_code"], "duckdb_extension_missing")
+        self.assertIn("spatial", result["message"])

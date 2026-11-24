@@ -13,6 +13,43 @@ from firms_ai.llm.client import MaritacaClient, ToolCall, ToolOutput, ToolSpec, 
 
 
 class TestExamples(unittest.TestCase):
+    def test_data_check_does_not_access_model_credentials(self):
+        with (
+            patch.object(main, "_maritaca_key", side_effect=AssertionError("credential access")),
+            patch.object(main, "_check_data", return_value=0) as check,
+        ):
+            self.assertEqual(main.main(check_data=True), 0)
+        check.assert_called_once()
+
+    def test_interactive_mode_keeps_history_for_follow_up_questions(self):
+        history = (UserMessage("First question"),)
+        runner = Mock()
+        runner.run.side_effect = [
+            SimpleNamespace(text="Could you clarify?", history=history),
+            SimpleNamespace(text="Thanks for clarifying.", history=()),
+        ]
+        with (
+            patch.object(main, "_maritaca_key", return_value="fixture-token"),
+            patch.object(main, "os", SimpleNamespace(environ={})),
+            patch.object(main, "MaritacaClient"),
+            patch.object(main, "_example_boundaries"),
+            patch.object(main, "Orchestrator", return_value=runner),
+            patch("builtins.input", side_effect=["First question", " ", "A clarification", EOFError]),
+            redirect_stdout(StringIO()) as stdout,
+        ):
+            status = main.main(interactive=True)
+
+        self.assertEqual(status, 0)
+        self.assertEqual(
+            [entry.args for entry in runner.run.call_args_list],
+            [("First question",), ("A clarification",)],
+        )
+        self.assertEqual(
+            [entry.kwargs["history"] for entry in runner.run.call_args_list],
+            [(), history],
+        )
+        self.assertIn("Thanks for clarifying.", stdout.getvalue())
+
     @unittest.skipUnless(main.ADMIN_FILE.is_file(), "local South America Admin-1 file is absent")
     def test_runs_three_independent_prompts_using_local_boundaries(self):
         with TemporaryDirectory() as directory:

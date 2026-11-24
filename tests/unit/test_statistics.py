@@ -2,7 +2,11 @@ import unittest
 from dataclasses import replace
 from datetime import date
 
-from firms_ai.statistics import DetectionPeriod, compare_detection_counts, mean_frp_mw
+from firms_ai.queries import PeriodOccurrence
+from firms_ai.statistics import (
+    DetectionPeriod, annual_detection_trend, compare_detection_counts, mean_frp_mw,
+    summarize_monthly_detections,
+)
 
 
 class TestMeanFrp(unittest.TestCase):
@@ -94,3 +98,59 @@ class TestCompareDetectionCounts(unittest.TestCase):
             with self.subTest(baselines=baselines):
                 with self.assertRaisesRegex(ValueError, reason):
                     compare_detection_counts(current, baselines)
+
+
+def aggregate(start, end, count, *, grain="month", covered=None):
+    return PeriodOccurrence(
+        "BR-MS", "MODIS_SP", grain, start, end,
+        (end - start).days + 1 if covered is None else covered, count, None, None,
+    )
+
+
+class TestPeriodStatistics(unittest.TestCase):
+    def test_monthly_average_seasonality_and_peak_ignore_partial_months(self):
+        january = aggregate(date(2024, 1, 1), date(2024, 1, 31), 0)
+        leap_february = aggregate(date(2024, 2, 1), date(2024, 2, 29), 12)
+        following_january = aggregate(date(2025, 1, 1), date(2025, 1, 31), 6)
+        partial_february = aggregate(date(2025, 2, 1), date(2025, 2, 28), 100, covered=20)
+        clipped_march = aggregate(date(2025, 3, 1), date(2025, 3, 20), 200)
+        result = summarize_monthly_detections(
+            (january, leap_february, following_january, partial_february, clipped_march)
+        )
+
+        self.assertEqual(result.mean_detections_per_month, 6)
+        self.assertEqual([row.sample_count for row in result.calendar_months], [2, 1])
+        self.assertEqual([row.mean_detections for row in result.calendar_months], [3, 12])
+        self.assertEqual((result.highest_average_months, result.lowest_average_months), ((2,), (1,)))
+        self.assertEqual(result.peak_periods, (leap_february.start,))
+        self.assertEqual(result.peak_detection_count, 12)
+        self.assertEqual(result.excluded_periods, (partial_february.start, clipped_march.start))
+
+    def test_monthly_summary_keeps_ties_and_reports_insufficient_data(self):
+        first = aggregate(date(2024, 1, 1), date(2024, 1, 31), 0)
+        second = aggregate(date(2024, 2, 1), date(2024, 2, 29), 0)
+        summary = summarize_monthly_detections((first, second))
+        self.assertEqual(summary.highest_average_months, (1, 2))
+        self.assertEqual(summary.lowest_average_months, (1, 2))
+        self.assertEqual(summary.peak_periods, (first.start, second.start))
+        self.assertEqual(summary.peak_detection_count, 0)
+        self.assertIsNone(summarize_monthly_detections(()).mean_detections_per_month)
+
+    def test_annual_trend_uses_actual_years_and_excludes_partial_years(self):
+        first = aggregate(date(2022, 1, 1), date(2022, 12, 31), 0, grain="year")
+        partial = aggregate(date(2023, 1, 1), date(2023, 12, 31), 300, grain="year", covered=100)
+        later = aggregate(date(2024, 1, 1), date(2024, 12, 31), 12, grain="year")
+        result = annual_detection_trend((later, first, partial))
+
+        self.assertEqual(result.included_years, (2022, 2024))
+        self.assertEqual(result.excluded_years, (2023,))
+        self.assertEqual(result.slope_detections_per_year, 6)
+        self.assertIsNone(annual_detection_trend((first, partial)).slope_detections_per_year)
+
+    def test_period_statistics_reject_mixed_scopes_and_duplicates(self):
+        january = aggregate(date(2024, 1, 1), date(2024, 1, 31), 0)
+        february = aggregate(date(2024, 2, 1), date(2024, 2, 29), 0)
+        with self.assertRaisesRegex(ValueError, "same geography and product"):
+            summarize_monthly_detections((january, replace(february, product="MODIS_NRT")))
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            summarize_monthly_detections((january, january))

@@ -13,11 +13,11 @@ from shapely import from_wkb
 
 from firms_ai.catalog import AnnualItem
 from firms_ai.geography import Admin1Boundary
-from firms_ai.queries import daily_occurrences
+from firms_ai.queries import daily_occurrences, period_occurrences
 
 DATA = Path(__file__).resolve().parents[2] / "data"
-ADMIN = DATA / "ne_10m_admin_1_states_provinces.parquet"
-ECOREGIONS = DATA / "Ecoregions2017.parquet"
+ADMIN = DATA / "ne_10m_admin_1_states_provinces_south_america.parquet"
+ECOREGIONS = DATA / "Ecoregions2017_south_america.parquet"
 DAY = date(2025, 8, 12)
 PRODUCT = "VIIRS_NOAA20_SP"
 
@@ -42,11 +42,11 @@ class TestBoundaryDataQueries(unittest.TestCase):
                         fixture_intersects(ST_AsWKB(a), ST_AsWKB(b))
                 """)
             (admin_geometry, admin_crs), = connection.execute("""
-                SELECT ST_AsWKB(geom), ST_CRS(geom)
+                SELECT ST_AsWKB(geometry), ST_CRS(geometry)
                 FROM read_parquet(?) WHERE iso_3166_2 = 'BR-AM'
             """, [str(ADMIN)]).fetchall()
             (eco_geometry, eco_crs), = connection.execute("""
-                SELECT ST_AsWKB(geom), ST_CRS(geom)
+                SELECT ST_AsWKB(geometry), ST_CRS(geometry)
                 FROM read_parquet(?) WHERE ECO_ID = 476
             """, [str(ECOREGIONS)]).fetchall()
 
@@ -92,3 +92,8 @@ class TestBoundaryDataQueries(unittest.TestCase):
                     self.assertTrue(row.covered)
                     self.assertEqual(row.detection_count, 2)
                     self.assertEqual(row.frp_sum_mw, expected_frp)
+                    (monthly,) = period_occurrences(
+                        catalog, boundary, DAY, DAY, PRODUCT, grain="month", connection=connection
+                    )
+                    self.assertEqual(monthly.detection_count, row.detection_count)
+                    self.assertFalse(monthly.full_calendar_period)

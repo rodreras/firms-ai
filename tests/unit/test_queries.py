@@ -12,7 +12,7 @@ from shapely.geometry import Polygon, box
 
 from firms_ai.catalog import AnnualItem
 from firms_ai.geography import Admin1Boundary
-from firms_ai.queries import QueryError, daily_occurrences
+from firms_ai.queries import QueryError, check_occurrence_asset, daily_occurrences, period_occurrences, rank_geographies
 
 DAY = date(2025, 1, 1)
 ZERO_DAY = date(2025, 1, 2)
@@ -117,6 +117,15 @@ class TestDailyOccurrences(unittest.TestCase):
         self.assertIsNone(row.detection_count)
         self.assertIsNone(row.item_url)
 
+    def test_asset_check_reads_only_geoparquet_metadata(self):
+        metadata_only = str(Path(self.asset).with_name("metadata-only.parquet"))
+        self.connection.execute("""
+            COPY (SELECT 'POINT (1 1)'::GEOMETRY AS geom) TO ? (FORMAT PARQUET)
+        """, [metadata_only])
+        self.catalog.discover.return_value[0].assets["data"] = metadata_only
+
+        check_occurrence_asset(self.catalog.discover.return_value[0], connection=self.connection)
+
     def test_uncovered_product_does_not_open_asset(self):
         self.catalog.discover.return_value[0].assets["data"] = "missing.parquet"
         (row,) = self.query(start=DAY, end=DAY, product="MODIS_SP")
@@ -176,3 +185,86 @@ class TestDailyOccurrences(unittest.TestCase):
 
         with self.assertRaisesRegex(QueryError, "missing.parquet"):
             self.query()
+
+    def test_monthly_counts_mark_partial_zero_and_unavailable_coverage(self):
+        item = self.catalog.discover.return_value[0]
+        item.coverage[PRODUCT] = ((DAY, ZERO_DAY), (date(2025, 2, 1), date(2025, 2, 28)))
+        january, february, march = period_occurrences(
+            self.catalog, self.boundary, DAY, date(2025, 3, 31), PRODUCT,
+            grain="month", connection=self.connection,
+        )
+        self.assertEqual((january.covered_days, january.requested_days, january.detection_count), (2, 31, 3))
+        self.assertFalse(january.coverage_complete)
+        self.assertTrue(february.coverage_complete)
+        self.assertEqual(february.detection_count, 0)
+        self.assertIsNone(march.detection_count)
+        self.assertEqual(january.item_url, item.item_url)
+
+    def test_yearly_query_crosses_partitions_and_keeps_unpublished_year(self):
+        old_asset = str(Path(self.asset).with_name("2024.parquet"))
+        self.connection.execute(
+            "COPY (SELECT * FROM detections WHERE year(acq_date) = 2024) TO ? (FORMAT PARQUET)",
+            [old_asset],
+        )
+        old_start, old_end = date(2024, 1, 1), date(2024, 12, 31)
+        item = self.catalog.discover.return_value[0]
+        self.catalog.discover.return_value = (
+            AnnualItem(2024, "2024-item", {"data": old_asset}, old_start, old_end,
+                       (PRODUCT,), {PRODUCT: ((old_start, old_end),)}),
+            item,
+        )
+        rows = period_occurrences(
+            self.catalog, self.boundary, old_start, date(2026, 12, 31), PRODUCT,
+            grain="year", connection=self.connection,
+        )
+        self.assertEqual([row.start.year for row in rows], [2024, 2025, 2026])
+        self.assertEqual([row.detection_count for row in rows], [1, 3, None])
+        self.assertEqual([row.coverage_complete for row in rows], [True, False, False])
+        self.assertEqual(rows[0].covered_days, 366)
+        self.assertEqual(rows[0].asset_url, old_asset)
+
+    def test_clipped_month_has_complete_request_coverage_but_is_not_calendar_month(self):
+        (row,) = period_occurrences(
+            self.catalog, self.boundary, DAY, ZERO_DAY, PRODUCT, grain="month",
+            connection=self.connection,
+        )
+        self.assertTrue(row.coverage_complete)
+        self.assertFalse(row.full_calendar_period)
+
+    def test_ranking_counts_shared_boundary_point_once_and_includes_zeros(self):
+        areas = (
+            replace(self.boundary, code="B", geometry=box(1, 0, 2, 2)),
+            replace(self.boundary, code="A", geometry=box(0, 0, 1, 2)),
+            replace(self.boundary, code="C", geometry=box(5, 5, 6, 6)),
+            replace(self.boundary, code="D", geometry=box(6, 6, 7, 7)),
+        )
+        result = rank_geographies(
+            self.catalog, areas, DAY, ZERO_DAY, PRODUCT, connection=self.connection,
+        )
+        self.assertEqual(
+            [(row.geography_id, row.detection_count, row.rank) for row in result.rows],
+            [("A", 2, 1), ("B", 1, 2), ("C", 0, 3), ("D", 0, 3)],
+        )
+        self.assertEqual((result.covered_days, result.requested_days), (2, 2))
+        self.assertEqual(result.sources, (("fixture-item", self.asset),))
+
+    def test_ranking_without_complete_coverage_does_not_read_occurrence_asset(self):
+        item = self.catalog.discover.return_value[0]
+        item.assets["data"] = "missing.parquet"
+        result = rank_geographies(
+            self.catalog, (self.boundary,), DAY, UNCOVERED_DAY, PRODUCT,
+            connection=self.connection,
+        )
+        self.assertEqual(result.rows, ())
+        self.assertEqual((result.covered_days, result.requested_days), (2, 3))
+
+    def test_extended_query_validates_grain_scope_and_unique_geography_ids(self):
+        with self.assertRaisesRegex(ValueError, "grain"):
+            period_occurrences(self.catalog, self.boundary, DAY, ZERO_DAY, PRODUCT, grain="day")
+        with self.assertRaisesRegex(ValueError, "at most 1"):
+            period_occurrences(
+                self.catalog, self.boundary, DAY, ZERO_DAY, PRODUCT, grain="year", max_days=1,
+            )
+        with self.assertRaisesRegex(ValueError, "unique"):
+            rank_geographies(self.catalog, (self.boundary, self.boundary), DAY, ZERO_DAY, PRODUCT)
+        self.catalog.discover.assert_not_called()
