@@ -30,6 +30,7 @@ class AnnualItem:
     requested_end: date
     products: tuple[str, ...]
     coverage: dict[str, tuple[tuple[date, date], ...]]
+    request_bbox: tuple[float, float, float, float] | None = None
 
 
 class _NoRedirect(HTTPRedirectHandler):
@@ -91,6 +92,13 @@ def _read_item(document: dict, year: int, url: str) -> AnnualItem:
             product: tuple(_date_range(*interval) for interval in intervals)
             for product, intervals in raw_coverage.items()
         }
+        bbox = properties.get("firms:request_bbox")
+        if bbox is not None and (
+            not isinstance(bbox, list) or len(bbox) != 4
+            or any(type(value) not in (int, float) for value in bbox)
+            or not (-180 <= bbox[0] <= bbox[2] <= 180 and -90 <= bbox[1] <= bbox[3] <= 90)
+        ):
+            raise ValueError(f"expected firms:request_bbox as [west, south, east, north], received {bbox!r}")
         raw_assets = document["assets"]
         if "data" not in raw_assets:
             raise ValueError("expected a data asset for the occurrences GeoParquet")
@@ -108,6 +116,7 @@ def _read_item(document: dict, year: int, url: str) -> AnnualItem:
         requested_end=requested_end,
         products=tuple(products),
         coverage=coverage,
+        request_bbox=tuple(bbox) if bbox is not None else None,
     )
 
 
