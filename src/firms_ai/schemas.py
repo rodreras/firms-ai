@@ -185,3 +185,112 @@ class ToolErrorResult:
 
     def to_dict(self) -> dict[str, str]:
         return {"status": self.status, "message": self.message}
+
+
+FIRMS_SATELLITES = tuple(sorted({product.rsplit("_", 1)[0] for product in FIRMS_PRODUCTS}))
+FIRMS_MODES = ("SP", "NRT")
+_AREA_KINDS = ("admin1", "municipality", "biome", "ecoregion", "maritime", "legal_amazon")
+
+
+@dataclass(frozen=True)
+class OccurrenceSeriesRequest:
+    """An inclusive monthly or yearly series over selected FIRMS products."""
+
+    geography: str | tuple[str, ...]
+    start: date
+    end: date
+    grain: Literal["month", "year"]
+    satellites: tuple[str, ...]
+    modes: tuple[str, ...]
+    country: str | None = None
+    kind: str | None = None
+    subdivision: str | None = None
+
+    @classmethod
+    def from_dict(cls, arguments: Mapping[str, object], *, max_days: int) -> OccurrenceSeriesRequest:
+        if not isinstance(arguments, Mapping):
+            raise ValueError("Occurrence series arguments must be a JSON object.")
+        schema = cls.json_schema()
+        extra = arguments.keys() - schema["properties"].keys()
+        missing = set(schema["required"]) - arguments.keys()
+        if extra or missing:
+            raise ValueError(f"Unexpected series arguments {sorted(map(repr, extra))}; missing {sorted(missing)}.")
+        satellites = _selection(arguments, "satellites", (*FIRMS_SATELLITES, "VIIRS"))
+        if "VIIRS" in satellites:
+            satellites = tuple(sorted(
+                (set(satellites) - {"VIIRS"}) | {name for name in FIRMS_SATELLITES if name.startswith("VIIRS_")}
+            ))
+        modes = _selection(arguments, "modes", FIRMS_MODES)
+        start, end = (_parse_date(arguments[field], field) for field in ("start", "end"))
+        validate_daily_scope(start, end, f"{satellites[0]}_{modes[0]}", max_days)
+        grain = arguments["grain"]
+        if grain not in ("month", "year"):
+            raise ValueError(f"grain received {grain!r}, expected 'month' or 'year'.")
+        kind = arguments.get("kind")
+        if kind is not None and kind not in _AREA_KINDS:
+            raise ValueError(f"kind received {kind!r}, expected one of {_AREA_KINDS!r}.")
+        geography = arguments["geography"]
+        if isinstance(geography, list):
+            if not 1 <= len(geography) <= 32:
+                raise ValueError(f"received {len(geography)} geographies, expected 1 to 32 subdivisions.")
+            if kind not in (None, "admin1") or arguments.get("subdivision") is not None:
+                raise ValueError("A geography list must contain Admin-1 subdivisions.")
+            geography = tuple(_text(area, "geography list entry") for area in geography)
+        else:
+            geography = _text(geography, "geography")
+        return cls(
+            geography, start, end, grain, satellites, modes,
+            _optional_text(arguments, "country"), kind, _optional_text(arguments, "subdivision"),
+        )
+
+    @property
+    def products(self) -> tuple[str, ...]:
+        return tuple(sorted(f"{satellite}_{mode}" for satellite in self.satellites for mode in self.modes))
+
+    @staticmethod
+    def json_schema() -> dict[str, object]:
+        return {
+            "type": "object",
+            "properties": {
+                "geography": {
+                    "anyOf": [
+                        {"type": "string"},
+                        {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 32},
+                    ],
+                    "description": "One boundary name or ID, or a list of Admin-1 areas to aggregate together.",
+                },
+                "country": {"type": "string", "description": "Optional country qualifier for a named area."},
+                "kind": {"type": "string", "enum": list(_AREA_KINDS)},
+                "subdivision": {"type": "string", "description": "Optional Brazilian state for a municipality."},
+                "start": {"type": "string", "format": "date", "description": "First UTC date, inclusive."},
+                "end": {"type": "string", "format": "date", "description": "Last UTC date, inclusive."},
+                "grain": {"type": "string", "enum": ["month", "year"]},
+                "satellites": {
+                    "type": "array", "items": {"enum": [*FIRMS_SATELLITES, "VIIRS"]},
+                    "minItems": 1, "uniqueItems": True,
+                    "description": "Omit for all products. VIIRS selects all three supported VIIRS platforms.",
+                },
+                "modes": {
+                    "type": "array", "items": {"enum": list(FIRMS_MODES)}, "minItems": 1, "uniqueItems": True,
+                    "description": "Omit for both standard processing (SP) and near-real-time (NRT).",
+                },
+            },
+            "required": ["geography", "start", "end", "grain"],
+            "additionalProperties": False,
+        }
+
+
+def _optional_text(arguments: Mapping[str, object], field: str) -> str | None:
+    return _text(arguments[field], field) if field in arguments else None
+
+
+def _selection(
+    arguments: Mapping[str, object], field: str, allowed: tuple[str, ...],
+) -> tuple[str, ...]:
+    if field not in arguments:
+        return allowed
+    values = arguments[field]
+    if (not isinstance(values, list) or not values or any(value not in allowed for value in values)
+            or len(set(values)) != len(values)):
+        raise ValueError(f"{field} received {values!r}, expected a non-empty list without duplicates from {allowed!r}.")
+    return tuple(values)
