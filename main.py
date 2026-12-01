@@ -20,15 +20,23 @@ from firms_ai.queries import QueryError, check_occurrence_asset
 from firms_ai.tools import FirmsTools
 
 EXAMPLES = (
-    "What is the trend of detections by all satellite FIRMS from 2015 to 2025 in the Brazilian Amazon region (Amazonas, Pará, Maranhão, Roraima, Rondônia, Amapá, Mato Grosso e Acre? ",
-    "What's the paraguayan region with most FIRMS detection monthly aggregated since 2020 to 2025?",
-    "What is the average of detections by all satellite FIRMS in Mato Grosso do Sul since 2018 to 2025? \
-    What is the month that we have more detection and least detection on average? \
-    What was the highest month-year?"
+    "How many FIRMS detections happened in Pará, Brazil, in November 25th 2026?",
+    "Which department in Paraguay recorded the most MODIS_SP detections in February 2024?"
 )
 DATA = ROOT / "data"
 ADMIN_FILE = DATA / "ne_10m_admin_1_states_provinces_south_america.parquet"
 PROMPT_FILE = ROOT / "src" / "firms_ai" / "llm" / "system_prompt.md"
+
+
+def _install_missing_extensions() -> None:
+    with duckdb.connect() as connection:
+        missing = connection.execute("""
+            SELECT extension_name FROM duckdb_extensions()
+            WHERE extension_name IN ('httpfs', 'spatial') AND NOT installed
+            ORDER BY extension_name
+        """).fetchall()
+        for (extension,) in missing:
+            connection.install_extension(extension, repository_url="https://extensions.duckdb.org")
 
 
 def _maritaca_key() -> str:
@@ -113,9 +121,10 @@ def _check_data() -> int:
 
 
 def main(*, interactive: bool = False, check_data: bool = False) -> int:
-    if check_data:
-        return _check_data()
     try:
+        _install_missing_extensions()
+        if check_data:
+            return _check_data()
         client = MaritacaClient(_maritaca_key(), os.environ.get("MARITACA_MODEL", "sabia-4"))
         registry = FirmsTools(_example_boundaries(), enable_period_tools=True)
         instructions = PROMPT_FILE.read_text(encoding="utf-8")
