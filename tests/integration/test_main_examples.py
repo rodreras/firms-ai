@@ -13,6 +13,9 @@ from firms_ai.llm.client import MaritacaClient, ToolCall, ToolOutput, ToolSpec, 
 
 
 class TestExamples(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch.object(main, "_install_missing_extensions"))
+
     def test_data_check_does_not_access_model_credentials(self):
         with (
             patch.object(main, "_maritaca_key", side_effect=AssertionError("credential access")),
